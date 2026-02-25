@@ -1,0 +1,25 @@
+# Виртуальное окружение и артефакты Python
+venv
+.venv
+__pycache__
+*.py[cod]
+*.pyo
+*.egg-info
+.eggs
+.pytest_cache
+.mypy_cache
+.coverage
+htmlcov
+
+# Git и IDE
+.git
+.gitignore
+.dockerignore
+Dockerfile
+*.md
+.env
+.env.*
+
+# Локальные данные и модели (монтируются через volume)
+data
+models

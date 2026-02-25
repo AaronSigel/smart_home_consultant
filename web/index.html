@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>AI ассистент умного дома</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      body {
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+          sans-serif;
+        margin: 0;
+        background: #0f172a;
+        color: #e5e7eb;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+      }
+      header {
+        padding: 12px 16px;
+        background: #020617;
+        border-bottom: 1px solid #1f2937;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      header h1 {
+        font-size: 18px;
+        margin: 0;
+      }
+      header span {
+        font-size: 12px;
+        color: #9ca3af;
+      }
+      #chat {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        padding: 16px;
+        gap: 8px;
+        overflow-y: auto;
+      }
+      .message {
+        max-width: 70%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        font-size: 14px;
+        white-space: pre-wrap;
+      }
+      .user {
+        align-self: flex-end;
+        background: #1d4ed8;
+      }
+      .assistant {
+        align-self: flex-start;
+        background: #111827;
+        border: 1px solid #1f2937;
+      }
+      #input-bar {
+        padding: 10px 12px;
+        border-top: 1px solid #1f2937;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        background: #020617;
+      }
+      #prompt {
+        flex: 1;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid #374151;
+        background: #020617;
+        color: #e5e7eb;
+      }
+      #prompt:focus {
+        outline: none;
+        border-color: #3b82f6;
+      }
+      button {
+        border-radius: 999px;
+        border: 1px solid #374151;
+        background: #111827;
+        color: #e5e7eb;
+        padding: 6px 12px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #1f2937;
+      }
+      #details {
+        border-top: 1px solid #1f2937;
+        padding: 8px 16px 12px;
+        background: #020617;
+        font-size: 12px;
+      }
+      #details h2 {
+        font-size: 13px;
+        margin: 0 0 6px;
+      }
+      #details table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 8px;
+        font-size: 12px;
+      }
+      #details th,
+      #details td {
+        border: 1px solid #1f2937;
+        padding: 4px 6px;
+      }
+      #details pre {
+        background: #020617;
+        border: 1px solid #1f2937;
+        border-radius: 6px;
+        padding: 6px 8px;
+        overflow-x: auto;
+      }
+      #disclaimer {
+        font-size: 11px;
+        color: #9ca3af;
+        padding: 4px 16px 8px;
+        background: #020617;
+        border-top: 1px solid #111827;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>AI-ассистент умного дома</h1>
+        <span>Отвечает на основе предзагруженной базы знаний</span>
+      </div>
+    </header>
+    <main id="chat"></main>
+    <div id="details">
+      <h2>Структурированный ответ</h2>
+      <div id="details-table"></div>
+      <pre id="details-json">// здесь будет JSON-структура ответа</pre>
+      <p id="report-link-wrap" style="display: none; margin-top: 8px;">
+        <a id="report-link" href="#" target="_blank" rel="noopener">Скачать отчёт</a>
+      </p>
+    </div>
+    <div id="input-bar">
+      <input type="file" id="image-input" accept="image/*" style="display: none" />
+      <input
+        id="prompt"
+        type="text"
+        placeholder="Опишите вашу задачу по умному дому..."
+      />
+      <button id="image-btn" title="Прикрепить изображение (OCR)">🖼</button>
+      <button id="voice-btn" title="Голосовой ввод (локальный STT)">🎙</button>
+      <button id="send-btn">Отправить</button>
+      <button id="tts-btn" title="Озвучить последний ответ">🔊</button>
+    </div>
+    <div id="disclaimer">
+      Ассистент использует фиксированный корпус (каталог устройств и
+      справочные документы). Данные из чата не добавляются в базу знаний.
+    </div>
+    <script src="main.js"></script>
+  </body>
+  </html>
+
