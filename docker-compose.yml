@@ -13,6 +13,7 @@ services:
       - qdrant
     volumes:
       - ./data:/app/data:ro
+      - ./data/reports:/app/data/reports
       - ./models:/app/models:ro
 
   web:

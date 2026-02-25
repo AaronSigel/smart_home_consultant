@@ -2,7 +2,7 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8" />
-    <title>AI ассистент умного дома</title>
+    <title>AI консультант по устройствам умного дома</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -252,6 +252,39 @@
         background: var(--surface-muted);
         border: 1px solid var(--border);
         white-space: pre-wrap;
+      }
+      .bubble .md-content > *:first-child {
+        margin-top: 0;
+      }
+      .bubble .md-content > *:last-child {
+        margin-bottom: 0;
+      }
+      .bubble .md-content ul,
+      .bubble .md-content ol {
+        margin: 8px 0 8px 18px;
+        padding: 0;
+      }
+      .bubble .md-content p {
+        margin: 8px 0;
+      }
+      .bubble .md-content code {
+        background: rgba(15, 23, 42, 0.08);
+        border-radius: 6px;
+        padding: 1px 4px;
+        font-size: 12px;
+      }
+      .bubble .md-content pre {
+        background: #0f172a;
+        color: #e2e8f0;
+        border-radius: 10px;
+        padding: 10px;
+        overflow-x: auto;
+        margin: 8px 0;
+      }
+      .bubble .md-content pre code {
+        background: transparent;
+        padding: 0;
+        color: inherit;
       }
       .message.user .bubble {
         background: linear-gradient(135deg, #0ea5a4, #14b8a6);
@@ -571,6 +604,8 @@
         Ассистент использует фиксированный корпус (каталог устройств и справочные документы). Данные из чата не добавляются в базу знаний.
       </div>
     </div>
-    <script src="main.js?v=2"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+    <script src="main.js?v=3"></script>
   </body>
 </html>

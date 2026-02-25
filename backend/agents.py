@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Sequence
 
 from openrouter_client import openrouter_client
-from rag import rag_search
+from rag import rag_search, rag_search_cascade
 from query_normalizer import extract_filters_from_query, normalize_filters
 from config import get_settings
 from schemas import (
@@ -29,6 +29,17 @@ REPORT_REQUEST_KEYWORDS = (
     "сформируй отчёт", "сформируй отчет", "отчёт по подбору", "отчет по подбору",
 )
 
+DEFAULT_PROFILE_HINTS = (
+    "не принципиально", "не важно", "подбери сам", "подберите сами",
+    "на твой выбор", "на ваш выбор", "любой протокол", "без разницы",
+)
+
+SELECTION_FAIL_MARKERS = (
+    "не удалось подобрать устройства",
+    "не найдено подходящих устройств",
+    "не нашлось подходящих устройств",
+)
+
 
 def _user_wants_report(message: str) -> bool:
     """Проверяет, просит ли пользователь сформировать/сохранить отчёт."""
@@ -36,10 +47,34 @@ def _user_wants_report(message: str) -> bool:
     return any(kw in lower for kw in REPORT_REQUEST_KEYWORDS)
 
 
+def _user_allows_default_profile(message: str) -> bool:
+    """Проверяет, разрешил ли пользователь подобрать «на усмотрение ассистента»."""
+    lower = (message or "").strip().lower()
+    return any(kw in lower for kw in DEFAULT_PROFILE_HINTS)
+
+
+def _recent_selection_failures(history: Sequence[ChatMessage], max_messages: int = 8) -> int:
+    """
+    Подсчитывает последние ответы ассистента с неудачным подбором,
+    чтобы не повторять один и тот же уточняющий шаблон по кругу.
+    """
+    if not history:
+        return 0
+    recent = history[-max_messages:]
+    count = 0
+    for msg in recent:
+        if msg.role != "assistant" or not msg.content:
+            continue
+        lower = msg.content.lower()
+        if any(marker in lower for marker in SELECTION_FAIL_MARKERS):
+            count += 1
+    return count
+
+
 def _parse_planner_output(text: str) -> tuple[dict | None, bool, bool, str | None]:
     """
     Извлекает из ответа Planner JSON: filters, need_report, need_web_search, request_type.
-    request_type — один из: kit_selection, informational, comparison, compatibility; иначе None.
+    request_type — один из: onboarding, kit_selection, informational, comparison, compatibility; иначе None.
     Ищет JSON в строках ответа и в ```json ... ``` блоках.
     """
     import json
@@ -48,7 +83,7 @@ def _parse_planner_output(text: str) -> tuple[dict | None, bool, bool, str | Non
     need_report = False
     need_web_search = False
     request_type: str | None = None
-    valid_types = ("kit_selection", "informational", "comparison", "compatibility")
+    valid_types = ("onboarding", "kit_selection", "informational", "comparison", "compatibility")
     if not text or not text.strip():
         return None, False, False, None
 
@@ -147,6 +182,13 @@ def _build_context_for_synthesis(contexts: Sequence) -> str:
 
 
 REQUEST_TYPE_PATTERNS = {
+    "onboarding": (
+        "что ты умеешь", "что вы умеете", "чем ты можешь помочь", "чем вы можете помочь",
+        "что ты можешь", "что вы можете", "что ты можешь делать", "что вы можете делать",
+        "расскажи, что ты можешь", "расскажи что ты можешь", "расскажи, что вы можете",
+        "с чего начать", "как начать", "помоги начать", "какие есть сценарии", "что умеет система",
+        "привет", "здравствуйте", "добрый день",
+    ),
     "comparison": ("сравни", "сравнение", "разница между", "отличия", "compare", "difference between"),
     "compatibility": ("совместим", "совместимы", "хаб", "какие датчики", "какие устройства", "подойдёт к", "работает с"),
     "informational": (
@@ -158,11 +200,18 @@ REQUEST_TYPE_PATTERNS = {
 
 def _detect_request_type(message: str) -> str:
     """
-    Определяет тип запроса для роутера: kit_selection | compatibility | comparison | informational.
+    Определяет тип запроса для роутера: onboarding | kit_selection | compatibility | comparison | informational.
     """
     if not message or not message.strip():
         return "kit_selection"
     lower = message.strip().lower()
+    # Отдельное правило для формулировок о возможностях ассистента.
+    if (
+        ("что" in lower or "чем" in lower)
+        and ("ты" in lower or "вы" in lower)
+        and ("можешь" in lower or "можете" in lower or "умеешь" in lower or "умеете" in lower)
+    ):
+        return "onboarding"
     for req_type, keywords in REQUEST_TYPE_PATTERNS.items():
         if any(kw in lower for kw in keywords):
             return req_type
@@ -222,12 +271,27 @@ def _consultant_system_prompt(request_type: str) -> str:
     base = (
         "Ты веб-консультант по умному дому и автоматизации. "
         "Отвечай по-русски, кратко и по делу. "
+        "Ты не управляешь устройствами напрямую и не выполняешь автоматизацию сам; "
+        "твоя роль — консультировать, предлагать архитектуру и шаги настройки. "
         "Используй факты ТОЛЬКО из предоставленных материалов ниже. "
-        "Если данных недостаточно — честно скажи и задай 1–3 уточняющих вопроса. "
+        "Если данных недостаточно — честно укажи допущения и сначала дай полезную предварительную рекомендацию. "
+        "После этого задай максимум один уточняющий вопрос, который сильнее всего влияет на выбор. "
         "Допускаются общие рекомендации без конкретных характеристик/цифр. "
         "Не упоминай внутренние инструменты или источники и не используй слова «контекст», «база знаний», «веб-справка». "
         "Не придумывай характеристики."
     )
+    if request_type == "onboarding":
+        return (
+            "Ты веб-консультант по умному дому. "
+            "Пользователь просит объяснить возможности системы или начать работу. "
+            "Важно: не заявляй, что ты сам выполняешь автоматизацию или управляешь устройствами. "
+            "Говори, что ты помогаешь проектировать сценарии и выбирать решения. "
+            "Дай связный ответ из 3 коротких частей: "
+            "1) в чём именно консультируешь на практике; "
+            "2) 3-5 типовых сценариев, которые можно реализовать; "
+            "3) один следующий шаг для пользователя. "
+            "На первом ответе не задавай список уточнений и не отвечай вопросом без пользы."
+        )
     if request_type == "kit_selection":
         return base + " Сфокусируйся на подборе комплекта и шагах для уточнения требований."
     if request_type == "compatibility":
@@ -303,14 +367,16 @@ async def agent_planner(request: ChatRequest) -> dict:
         content=(
             "Ты ассистент-планировщик по подбору устройств умного дома. "
             "Сначала определи тип запроса пользователя:\n"
+            "- onboarding: знакомство с возможностями ассистента/системы («что ты умеешь», «с чего начать», приветствие с просьбой рассказать возможности).\n"
             "- informational: вопрос-справка («расскажи про», «что такое», «как работает», «объясни», «протокол Zigbee» и т.п.) — пользователь хочет получить объяснение, а не подбор устройств.\n"
             "- kit_selection: явный подбор набора устройств/датчиков под задачу (комнаты, бюджет, список устройств).\n"
             "- comparison: сравнение технологий или вариантов («сравни», «разница между», «отличия»).\n"
             "- compatibility: совместимость устройств с хабом/экосистемой.\n"
             "Извлеки требования (протокол Zigbee/Z-Wave/Matter, категория, экосистема) только если пользователь их указал. "
             "Ответь кратким планом на русском. В самом конце ответа обязательно выведи одну строку — только валидный JSON без markdown и переносов внутри значения: "
-            '{"request_type": "informational"|"kit_selection"|"comparison"|"compatibility", "filters": {} или {"protocol":"Zigbee"} и т.д., "need_report": false, "need_web_search": false}. '
+            '{"request_type": "onboarding"|"informational"|"kit_selection"|"comparison"|"compatibility", "filters": {} или {"protocol":"Zigbee"} и т.д., "need_report": false, "need_web_search": false}. '
             "Для фраз вроде «расскажи про протокол и зигби», «что такое зигби» всегда ставь request_type: \"informational\". "
+            "Для фраз вроде «что ты умеешь», «с чего начать» всегда ставь request_type: \"onboarding\". "
             "need_report=true только если пользователь просит сохранить/выгрузить/сформировать отчёт. need_web_search=true только при необходимости справки из интернета."
         ),
     )
@@ -335,10 +401,24 @@ async def agent_planner(request: ChatRequest) -> dict:
         request_type = _detect_request_type(rag_query or request.message)
     query_filters = extract_filters_from_query(rag_query)
     merged_filters = normalize_filters({**query_filters, **(filters or {})}) if (query_filters or filters) else None
+    default_profile_applied = False
+    if request_type in ("kit_selection", "compatibility") and not merged_filters and _user_allows_default_profile(request.message):
+        # Дефолтный профиль для случая «подбери сам», дальше каскад поиска сможет ослабить фильтры.
+        merged_filters = {"protocol": "Zigbee", "ecosystem": "Home Assistant"}
+        default_profile_applied = True
+        logger.info("AgentA: default profile applied for auto-selection")
     if merged_filters:
         logger.info("AgentA: merged RAG filters %s", merged_filters)
     try:
-        contexts = rag_search(rag_query or request.message, filters=merged_filters, limit=10)
+        if request_type in ("kit_selection", "compatibility"):
+            contexts = rag_search_cascade(
+                query=rag_query or request.message,
+                filters=merged_filters,
+                limit=10,
+                prefer_devices=True,
+            )
+        else:
+            contexts = rag_search(rag_query or request.message, filters=merged_filters, limit=10)
     except Exception as e:
         logger.warning("AgentA: rag_search failed: %s", e)
         contexts = []
@@ -354,7 +434,15 @@ async def agent_planner(request: ChatRequest) -> dict:
         web_snippet = web_search(rag_query or request.message)
         if web_snippet:
             logger.info("AgentA: web_search returned %d chars", len(web_snippet))
-    return {"contexts": contexts, "message": request.message, "need_report": need_report, "request_type": request_type, "web_snippet": web_snippet}
+    return {
+        "contexts": contexts,
+        "message": request.message,
+        "need_report": need_report,
+        "request_type": request_type,
+        "web_snippet": web_snippet,
+        "default_profile_applied": default_profile_applied,
+        "selection_failures": _recent_selection_failures(request.history),
+    }
 
 
 async def agent_analyst(plan_result: dict) -> ChatResponse:
@@ -366,6 +454,8 @@ async def agent_analyst(plan_result: dict) -> ChatResponse:
     user_message = plan_result.get("message", "")
     request_type = plan_result.get("request_type", "kit_selection")
     web_snippet = plan_result.get("web_snippet", "")
+    default_profile_applied = bool(plan_result.get("default_profile_applied", False))
+    selection_failures = int(plan_result.get("selection_failures", 0))
 
     rows: list[TableRow] = []
     selected: list[SelectedDevice] = []
@@ -396,9 +486,13 @@ async def agent_analyst(plan_result: dict) -> ChatResponse:
         elif ctx.kind == "kb" and ctx.kb_chunk:
             sources.append({"doc_id": ctx.kb_chunk.doc_id, "chunk_id": ctx.kb_chunk.chunk_id})
 
+    assumptions: list[str] = []
+    if default_profile_applied:
+        assumptions.append("Подбор выполнен с дефолтным профилем: Zigbee + Home Assistant.")
+
     payload = AssistantJsonPayload(
         selected_devices=selected,
-        assumptions=[],
+        assumptions=assumptions,
         compatibility_notes=[],
         estimated_budget=calc_budget(selected) if selected else None,
         sources=[SourceRef(**s) for s in sources] if sources else [],
@@ -438,10 +532,19 @@ async def agent_analyst(plan_result: dict) -> ChatResponse:
                     "Проверьте таблицу рекомендаций и JSON-структуру, при необходимости можно уточнить требования."
                 )
             else:
-                summary = (
-                    "Не удалось подобрать устройства из корпуса по вашему запросу. "
-                    "Уточните, какие протоколы/экосистемы/типы устройств важны, и мы попробуем снова."
-                )
+                if request_type in ("kit_selection", "compatibility") and (selection_failures >= 1 or _user_allows_default_profile(user_message)):
+                    summary = (
+                        "В каталоге пока не нашлось готового набора под ваши условия. "
+                        "Чтобы не зацикливаться на одинаковых уточнениях, предлагаю двухэтапный план: "
+                        "1) стартовый минимум (датчик протечки, датчик открытия, умная розетка, датчик температуры/влажности), "
+                        "2) расширение после проверки совместимости и бюджета. "
+                        "Подтвердите один приоритет: минимальная цена или максимальная надёжность."
+                    )
+                else:
+                    summary = (
+                        "Не удалось подобрать устройства из корпуса по вашему запросу. "
+                        "Назовите один главный приоритет (бюджет, протокол или надёжность), и я пересчитаю подбор."
+                    )
             if request_type == "comparison":
                 summary = "Сравнение технологий/вариантов по данным корпуса. См. таблицу и источники ниже."
             elif request_type == "compatibility":
@@ -469,7 +572,7 @@ async def _router_use_pipeline(request: ChatRequest) -> bool:
         content=(
             "Ты роутер. По сообщению пользователя ответь ОДНИМ словом:\n"
             "- pipeline — если нужен подбор устройств/датчиков, формирование отчёта, сравнение технологий или проверка совместимости с хабом/экосистемой.\n"
-            "- direct — если это приветствие, общий вопрос, уточнение формулировки или ответ можно дать без подбора устройств и отчёта.\n"
+            "- direct — если это приветствие, знакомство с возможностями системы, общий вопрос, уточнение формулировки или ответ можно дать без подбора устройств и отчёта.\n"
             "Ответь только: pipeline или direct."
         ),
     )
@@ -497,12 +600,17 @@ async def handle_chat_direct_llm(request: ChatRequest) -> ChatResponse:
     Ответ возвращается в summary; table и json пустые.
     """
     rag_query = _build_rag_query(request)
-    merged_filters = extract_filters_from_query(rag_query) or None
-    if merged_filters:
-        merged_filters = normalize_filters(merged_filters) or None
-    contexts = rag_search(rag_query or request.message, filters=merged_filters, limit=10)
-    context_text = _build_context_for_synthesis(contexts)
-    request_type = _detect_request_type(rag_query or request.message)
+    request_type = _detect_request_type(request.message)
+    if request_type != "onboarding":
+        request_type = _detect_request_type(rag_query or request.message)
+    contexts: list[RetrievedContext] = []
+    context_text = ""
+    if request_type != "onboarding":
+        merged_filters = extract_filters_from_query(rag_query) or None
+        if merged_filters:
+            merged_filters = normalize_filters(merged_filters) or None
+        contexts = rag_search(rag_query or request.message, filters=merged_filters, limit=10)
+        context_text = _build_context_for_synthesis(contexts)
     web_snippet = ""
     if not context_text.strip() and request_type in ("informational", "comparison"):
         web_snippet = web_search(rag_query or request.message)
@@ -539,6 +647,10 @@ async def handle_chat(request: ChatRequest) -> ChatResponse:
     - disable_agents=True: всегда только LLM (RAG + ответ), пайплайн отключён.
     - Иначе: роутер (LLM) решает — direct (ответ LLM) или pipeline (agent_planner -> agent_analyst).
     """
+    if _detect_request_type(request.message) == "onboarding":
+        logger.info("Router: forced direct LLM for onboarding")
+        return await handle_chat_direct_llm(request)
+
     if get_settings().disable_agents:
         logger.info("Router: direct LLM only (agents disabled)")
         return await handle_chat_direct_llm(request)

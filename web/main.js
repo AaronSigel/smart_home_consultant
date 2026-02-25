@@ -5,7 +5,6 @@ const chatEmptyEl = document.getElementById("chat-empty");
 const promptEl = document.getElementById("prompt");
 const sendBtn = document.getElementById("send-btn");
 const voiceBtn = document.getElementById("voice-btn");
-const ttsBtn = document.getElementById("tts-btn");
 const reindexBtn = document.getElementById("reindex-btn");
 const clearBtn = document.getElementById("clear-btn");
 const copyJsonBtn = document.getElementById("copy-json-btn");
@@ -27,6 +26,13 @@ let chatHistory = [];
 const MAX_HISTORY_MESSAGES = 12;
 let isSending = false;
 
+if (window.marked) {
+  window.marked.setOptions({
+    gfm: true,
+    breaks: true,
+  });
+}
+
 const timeFormatter = new Intl.DateTimeFormat("ru-RU", {
   hour: "2-digit",
   minute: "2-digit",
@@ -46,13 +52,28 @@ function setChatEmptyVisible() {
   }
 }
 
+function renderBubbleContent(bubble, role, text) {
+  if (!bubble) return;
+  if (
+    role === "assistant" &&
+    typeof window.marked?.parse === "function" &&
+    typeof window.DOMPurify?.sanitize === "function"
+  ) {
+    const markdownHtml = window.marked.parse(text || "");
+    const safeHtml = window.DOMPurify.sanitize(markdownHtml);
+    bubble.innerHTML = `<div class="md-content">${safeHtml}</div>`;
+    return;
+  }
+  bubble.textContent = text || "";
+}
+
 function addMessage(role, text, options = {}) {
   const messageEl = document.createElement("div");
   messageEl.className = `message ${role}` + (options.pending ? " pending" : "");
 
   const bubble = document.createElement("div");
   bubble.className = "bubble";
-  bubble.textContent = text;
+  renderBubbleContent(bubble, role, text);
 
   const meta = document.createElement("div");
   meta.className = "meta";
@@ -75,7 +96,8 @@ function updateMessage(messageEl, text) {
   if (!messageEl) return;
   const bubble = messageEl.querySelector(".bubble");
   if (bubble) {
-    bubble.textContent = text;
+    const role = messageEl.classList.contains("assistant") ? "assistant" : "user";
+    renderBubbleContent(bubble, role, text);
   }
   messageEl.classList.remove("pending");
 }
@@ -425,20 +447,6 @@ if (copyJsonBtn) {
     }
   });
 }
-
-// Простейший TTS через браузер (локальный, без внешних API)
-ttsBtn.addEventListener("click", () => {
-  if (!("speechSynthesis" in window)) {
-    alert("Браузер не поддерживает TTS (speechSynthesis).");
-    return;
-  }
-  if (!lastAssistantSummary) {
-    return;
-  }
-  const utterance = new SpeechSynthesisUtterance(lastAssistantSummary);
-  utterance.lang = "ru-RU";
-  window.speechSynthesis.speak(utterance);
-});
 
 // Голосовой ввод: запись через MediaRecorder, отправка на /chat/voice, подстановка текста в поле
 voiceBtn.addEventListener("click", async () => {

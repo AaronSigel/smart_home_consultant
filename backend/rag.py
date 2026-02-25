@@ -8,6 +8,9 @@ from embedding import embed_query
 from query_normalizer import normalize_query_for_search
 from schemas import Device, KbChunk, RetrievedContext
 
+MIN_RAG_SCORE = 0.4
+FALLBACK_RAG_SCORE = 0.12
+
 
 def _client() -> QdrantClient:
     settings = get_settings()
@@ -23,7 +26,12 @@ def _build_filter(filters: dict | None) -> qmodels.Filter | None:
     return qmodels.Filter(must=must)
 
 
-def rag_search(query: str, filters: dict | None = None, limit: int = 10) -> list[RetrievedContext]:
+def rag_search(
+    query: str,
+    filters: dict | None = None,
+    limit: int = 10,
+    min_score: float = MIN_RAG_SCORE,
+) -> list[RetrievedContext]:
     """
     Семантический поиск по двум коллекциям: device_cards и kb_chunks.
     Запрос нормализуется (синонимы протоколов/категорий) перед эмбеддингом.
@@ -48,6 +56,8 @@ def rag_search(query: str, filters: dict | None = None, limit: int = 10) -> list
             continue
 
         for pt in search_res:
+            if (pt.score or 0.0) < min_score:
+                continue
             payload = pt.payload or {}
             if kind == "device":
                 device = Device(**payload)
@@ -77,4 +87,38 @@ def rag_search(query: str, filters: dict | None = None, limit: int = 10) -> list
 
     results.sort(key=lambda r: r.score, reverse=True)
     return results[:limit]
+
+
+def rag_search_cascade(
+    query: str,
+    filters: dict | None = None,
+    limit: int = 10,
+    prefer_devices: bool = False,
+) -> list[RetrievedContext]:
+    """
+    Каскадный поиск для снижения числа «пустых» ответов:
+    1) строгий режим с фильтрами;
+    2) без фильтров;
+    3) без фильтров с пониженным порогом релевантности.
+    """
+    attempts: list[tuple[dict | None, float]] = [
+        (filters, MIN_RAG_SCORE),
+        (None, MIN_RAG_SCORE),
+        (None, FALLBACK_RAG_SCORE),
+    ]
+    best_any: list[RetrievedContext] = []
+    for idx, (flt, score) in enumerate(attempts):
+        # Повтор второй попытки не нужен, если фильтров изначально не было.
+        if idx == 1 and not filters:
+            continue
+        results = rag_search(query=query, filters=flt, limit=limit, min_score=score)
+        if not results:
+            continue
+        if not best_any:
+            best_any = results
+        if not prefer_devices:
+            return results
+        if any(ctx.kind == "device" and ctx.device for ctx in results):
+            return results
+    return best_any
 
