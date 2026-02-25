@@ -74,30 +74,6 @@ def stt_transcribe(audio_bytes: bytes, suffix: str = ".webm") -> str:
     finally:
         Path(path).unlink(missing_ok=True)
 
-
-def tts_speak(text: str) -> bytes:
-    """
-    Инструмент TTS.
-    Сейчас реализован как заглушка; в реальной версии должен вызывать локальную ONNX-модель.
-    """
-    return text.encode("utf-8")
-
-
-def ocr_extract(image_bytes: bytes) -> str:
-    """
-    Извлечение текста с изображения (OCR). Требует Tesseract в системе.
-    """
-    try:
-        from io import BytesIO
-        from PIL import Image
-        import pytesseract
-        img = Image.open(BytesIO(image_bytes))
-        text = pytesseract.image_to_string(img, lang="rus+eng")
-        return (text or "").strip()
-    except Exception as e:
-        return f"[OCR недоступен: {e}. Установите Tesseract и добавьте русский язык.]"
-
-
 def web_search(query: str, max_snippet_chars: int = 500) -> str:
     """
     Поиск в интернете (опционально). При WEB_SEARCH_ENABLED=1 использует

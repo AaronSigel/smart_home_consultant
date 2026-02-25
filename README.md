@@ -1,55 +1,54 @@
-# AI-ассистент умного дома
+# Smart Home Consultant
 
-Прототип ассистента по подбору устройств умного дома: чат (текст/голос/изображение), RAG по предзагруженному корпусу, два агента и инструменты. Подробное ТЗ — [TODO.md](TODO.md).
+AI-консультант по подбору устройств умного дома на базе LLM + RAG + агентного пайплайна.
 
-## Запуск (Docker Compose)
+Проект включает:
+- `backend` (FastAPI): чат API, маршрутизация запросов, агенты, RAG, STT, генерация отчётов.
+- `web` (Nginx + статический фронтенд): чат-интерфейс с текстовым/голосовым вводом, TTS и просмотром структурированных данных.
+- `qdrant`: векторная база для коллекций `device_cards` и `kb_chunks`.
+
+## Документация
+
+- [Быстрый старт и запуск](docs/setup.md)
+- [Архитектура и поток обработки](docs/architecture.md)
+- [API и контракты](docs/api.md)
+- [Данные и индексация](docs/data-and-ingestion.md)
+- [Эксплуатация и troubleshooting](docs/operations.md)
+
+## Быстрый старт (Docker)
+
+1. Подготовьте `.env` (минимум `OPENROUTER_API_KEY`).
+2. Запустите стек:
 
 ```bash
 docker compose up --build
 ```
 
-* Backend: http://localhost:8000  
-* Веб-чат: http://localhost:8080  
-* Qdrant: http://localhost:6333  
+3. Проверьте сервисы:
+- Web UI: `http://localhost:8080`
+- Backend API: `http://localhost:8000`
+- Qdrant: `http://localhost:6333`
 
-В `.env` задайте `OPENROUTER_API_KEY` (и при необходимости `OPENROUTER_MODEL`).
+Важно: перед первым полноценным использованием выполните индексацию данных, см. [docs/data-and-ingestion.md](docs/data-and-ingestion.md).
 
-## Подготовка данных и индексация
+## Ключевые возможности
 
-Перед первым использованием чата нужно подготовить корпус и проиндексировать его (один раз, с хоста или из контейнера).
+- Семантический поиск по каталогу устройств и справочным документам.
+- Роутер режимов ответа: direct LLM или агентный pipeline (Planner -> Analyst).
+- Структурированный ответ: `summary + table + json + report_path`.
+- Голосовой ввод (`/chat/voice`) и браузерный TTS.
+- Переиндексация через API (`/ingest/reindex`).
 
-1. **Структура данных**
-   * `data/devices.json` — каталог устройств (обязательно). Формат: JSON-массив карточек с полями из ТЗ (device_id, vendor, model, category, protocol, ecosystem, hub_required, connectivity, power, features, constraints, source_refs, price).
-   * Автогенерация каталога из базы знаний: если в `data/kb/` уже есть документы Zigbee2MQTT (`docs/.../devices/*.html.md`) и/или Z-Wave (`catalogs/zwave/**/*.md`), можно сгенерировать `data/devices.json` скриптом:
-     ```bash
-     python backend/build_devices_json.py
-     ```
-     Скрипт парсит .md и заполняет каталог; при необходимости путь к данным можно передать аргументом: `python backend/build_devices_json.py /path/to/data`.
-   * `data/kb/` — справочные документы: положите сюда файлы **.txt**, **.pdf**, **.html** (протоколы, совместимость, FAQ и т.п.). Имя файла без расширения используется как doc_id.
+## Технические требования
 
-2. **Индексация (офлайн)**  
-   Запуск с хоста (при установленном Python и зависимостях из `backend/requirements.txt`):
-   ```bash
-   cd backend
-   export QDRANT_URL=http://localhost:6333 DATA_DIR=./data MODELS_DIR=../models
-   python ingestion.py
-   ```
-   Либо из контейнера (после `docker compose up`):
-   ```bash
-   docker compose exec backend python -c "
-   from ingestion import run_ingestion
-   run_ingestion()
-   "
-   ```
-   При этом создаются/обновляются коллекции в Qdrant и заполняются эмбеддингами (модель из `models/embeddings/...`). Модели должны быть доступны: при запуске через Docker папка `./models` монтируется в контейнер (`MODELS_DIR=/app/models`).
+- Docker + Docker Compose.
+- Для локального запуска backend без Docker: Python 3.11.
+- Локальные модели в `models/`:
+  - `embeddings/intfloat/multilingual-e5-small`
+  - `stt/Systran/faster-whisper-small`
 
-## Модели
+## Безопасность
 
-* **Эмбеддинги:** `models/embeddings/intfloat/multilingual-e5-small` — используется при индексации и при семантическом поиске.
-* **STT:** `models/stt/Systran/faster-whisper-small` — голосовой ввод в чат (endpoint `/chat/voice`).
-
-Убедитесь, что каталог `models/` заполнен (например, скриптом загрузки по `models/manifest.json`) до запуска индексации и чата.
-
-## OCR (изображения в чате)
-
-Загрузка изображения в чат и вопросы по нему поддерживаются. OCR выполняется через Tesseract (pytesseract). Для работы установите Tesseract и русский язык (в Docker-образ backend при необходимости добавьте установку `tesseract-ocr` и `tesseract-ocr-rus`).
+- Не храните реальные токены в репозитории.
+- Используйте отдельный `.env` для локального окружения и CI/CD.
+- Если ключи уже были скомпрометированы, выпустите новые и отзовите старые.

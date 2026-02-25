@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 
 class Device(BaseModel):
@@ -45,7 +45,6 @@ class ChatMessage(BaseModel):
 class ChatRequest(BaseModel):
     message: str
     history: list[ChatMessage] = Field(default_factory=list)
-    image_base64: str | None = None
 
 
 class TableRow(BaseModel):
@@ -80,8 +79,9 @@ class AssistantJsonPayload(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     summary: str
     table: list[TableRow]
-    json: AssistantJsonPayload
+    payload: AssistantJsonPayload = Field(alias="json")
     report_path: str | None = None  # путь к сгенерированному отчёту при запросе пользователя
-

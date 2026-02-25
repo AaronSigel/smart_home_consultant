@@ -4,6 +4,7 @@ from fastapi.responses import FileResponse
 from fastapi import HTTPException
 import logging
 import uuid
+import asyncio
 
 from schemas import ChatRequest, ChatResponse
 from agents import handle_chat
@@ -28,9 +29,54 @@ app.add_middleware(
 )
 
 
+# Флаг занятости переиндексации по команде (защита от параллельных запусков)
+_reindex_in_progress = False
+
+
+def _run_reindex_sync() -> tuple[bool, str]:
+    """Запускает полную переиндексацию. Возвращает (успех, сообщение)."""
+    global _reindex_in_progress
+    try:
+        from ingestion import run_ingestion
+        run_ingestion()
+        return True, "Индекс базы знаний обновлён."
+    except FileNotFoundError as e:
+        return False, f"Файлы не найдены: {e}"
+    except Exception as e:
+        logger.exception("Ошибка переиндексации по команде")
+        err_msg = str(e).lower()
+        if "connection refused" in err_msg or "errno 111" in err_msg:
+            return False, "Векторная БД (Qdrant) недоступна. Проверьте, что сервис Qdrant запущен и доступен по адресу из QDRANT_URL."
+        return False, str(e)
+    finally:
+        _reindex_in_progress = False
+
+
 @app.get("/health")
 async def health_check():
     return {"status": "ok"}
+
+
+@app.post("/ingest/reindex")
+async def reindex_on_demand():
+    """
+    Обновление индексации базы знаний по команде (устройства + документы из data/kb).
+    Запускается в фоне; повторный вызов во время выполнения возвращает 409.
+    """
+    global _reindex_in_progress
+    if _reindex_in_progress:
+        raise HTTPException(
+            status_code=409,
+            detail="Переиндексация уже выполняется. Дождитесь завершения.",
+        )
+    _reindex_in_progress = True
+    loop = asyncio.get_event_loop()
+    success, message = await loop.run_in_executor(None, _run_reindex_sync)
+    if not success:
+        if "Qdrant" in message or "недоступна" in message:
+            raise HTTPException(status_code=503, detail=message)
+        raise HTTPException(status_code=500, detail=message)
+    return {"status": "ok", "message": message}
 
 
 @app.get("/reports/{filename}")
@@ -68,28 +114,10 @@ async def chat_voice(audio: UploadFile = File(...)):
 @app.post("/chat/message", response_model=ChatResponse)
 async def chat_message(request: ChatRequest):
     """
-    Точка входа веб-чата. При наличии image_base64 выполняется OCR и контекст добавляется к сообщению.
+    Точка входа веб-чата.
     """
     trace_id = str(uuid.uuid4())
     logger.info("Incoming chat request trace_id=%s", trace_id)
-    if request.image_base64:
-        import base64
-        from tools import ocr_extract
-        try:
-            image_bytes = base64.b64decode(request.image_base64)
-            ocr_text = ocr_extract(image_bytes)
-            request = ChatRequest(
-                message=f"Контекст с изображения: {ocr_text}\n\nВопрос пользователя: {request.message}",
-                history=request.history,
-                image_base64=None,
-            )
-        except Exception as e:
-            logger.warning("OCR failed: %s", e)
-            request = ChatRequest(
-                message=f"[Не удалось распознать изображение: {e}] {request.message}",
-                history=request.history,
-                image_base64=None,
-            )
     response = await handle_chat(request)
     logger.info("Outgoing chat response trace_id=%s", trace_id)
     return response

@@ -4,159 +4,573 @@
     <meta charset="utf-8" />
     <title>AI ассистент умного дома</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <style>
+      :root {
+        color-scheme: light;
+        --bg: #f5f2eb;
+        --bg-strong: #efe9df;
+        --surface: #ffffff;
+        --surface-muted: #fbf8f2;
+        --ink: #1f2933;
+        --ink-soft: #5b6470;
+        --accent: #0ea5a4;
+        --accent-strong: #0f766e;
+        --accent-soft: #e1f5f4;
+        --border: #e3ded4;
+        --shadow: 0 18px 45px rgba(32, 41, 53, 0.12);
+        --shadow-soft: 0 10px 30px rgba(32, 41, 53, 0.08);
+        --radius-lg: 22px;
+        --radius-md: 16px;
+        --radius-sm: 12px;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
       body {
-        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-          sans-serif;
+        height: 100%;
+      }
+      body {
         margin: 0;
-        background: #0f172a;
-        color: #e5e7eb;
+        font-family: "Manrope", "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+        height: 100vh;
+        overflow: hidden;
+      }
+      body::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        background:
+          radial-gradient(circle at 15% 20%, rgba(14, 165, 164, 0.16), transparent 40%),
+          radial-gradient(circle at 85% 10%, rgba(31, 41, 51, 0.08), transparent 42%),
+          linear-gradient(135deg, rgba(255, 255, 255, 0.9), rgba(245, 242, 235, 0.6));
+        z-index: -1;
+      }
+      .app {
+        height: 100vh;
         display: flex;
         flex-direction: column;
-        height: 100vh;
       }
-      header {
-        padding: 12px 16px;
-        background: #020617;
-        border-bottom: 1px solid #1f2937;
+      .app-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 20px 28px;
+        background: rgba(255, 255, 255, 0.75);
+        backdrop-filter: blur(10px);
+        border-bottom: 1px solid var(--border);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .brand-mark {
+        width: 44px;
+        height: 44px;
+        border-radius: 14px;
+        background: var(--accent-soft);
+        display: grid;
+        place-items: center;
+        font-weight: 700;
+        color: var(--accent-strong);
+        font-family: "Space Grotesk", sans-serif;
+        letter-spacing: 0.5px;
+      }
+      .brand-text h1 {
+        margin: 0;
+        font-size: 18px;
+        font-family: "Space Grotesk", sans-serif;
+      }
+      .brand-text p {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--ink-soft);
+      }
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        font-size: 12px;
+        color: var(--ink-soft);
+        background: var(--surface);
+      }
+      .status-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #cbd5e1;
+      }
+      .status-pill.online .status-dot {
+        background: #22c55e;
+      }
+      .status-pill.offline .status-dot {
+        background: #f97316;
+      }
+      .header-actions {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+      }
+      .btn {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--ink);
+        padding: 8px 14px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.2s ease;
+      }
+      .btn:hover {
+        transform: translateY(-1px);
+        box-shadow: var(--shadow-soft);
+      }
+      .btn.primary {
+        background: var(--accent);
+        color: #fff;
+        border-color: transparent;
+      }
+      .btn.ghost {
+        background: transparent;
+      }
+      .btn.icon {
+        padding: 8px 10px;
+        width: 38px;
+        height: 38px;
+        display: grid;
+        place-items: center;
+        border-radius: 12px;
+      }
+      .app-body {
+        flex: 1;
+        display: grid;
+        grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+        gap: 24px;
+        padding: 24px 28px 28px;
+        min-height: 0;
+      }
+      .panel-card {
+        background: var(--surface);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow);
+        border: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .chat-card {
+        overflow: hidden;
+        min-height: 0;
+      }
+      .chat-meta {
+        padding: 18px 20px 10px;
+        border-bottom: 1px solid var(--border);
         display: flex;
         justify-content: space-between;
         align-items: center;
       }
-      header h1 {
-        font-size: 18px;
-        margin: 0;
+      .chat-title {
+        font-family: "Space Grotesk", sans-serif;
+        font-size: 16px;
       }
-      header span {
+      .chat-hint {
         font-size: 12px;
-        color: #9ca3af;
+        color: var(--ink-soft);
       }
-      #chat {
+      .chat-feed {
         flex: 1;
+        overflow-y: auto;
+        padding: 16px 20px 0;
         display: flex;
         flex-direction: column;
-        padding: 16px;
+        gap: 12px;
+        min-height: 0;
+      }
+      .chat-empty {
+        border: 1px dashed var(--border);
+        border-radius: var(--radius-md);
+        padding: 18px;
+        background: var(--surface-muted);
+        color: var(--ink-soft);
+      }
+      .chat-empty h3 {
+        margin: 0 0 6px;
+        font-size: 14px;
+        color: var(--ink);
+        font-family: "Space Grotesk", sans-serif;
+      }
+      .suggestions {
+        margin-top: 12px;
+        display: flex;
+        flex-wrap: wrap;
         gap: 8px;
-        overflow-y: auto;
+      }
+      .chip {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        padding: 6px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        cursor: pointer;
+        transition: all 0.2s ease;
+      }
+      .chip:hover {
+        background: var(--accent-soft);
+        border-color: transparent;
       }
       .message {
-        max-width: 70%;
-        padding: 10px 12px;
-        border-radius: 10px;
+        display: flex;
+        flex-direction: column;
+        max-width: 78%;
+        gap: 4px;
+      }
+      .message.user {
+        align-self: flex-end;
+        text-align: right;
+      }
+      .message.assistant {
+        align-self: flex-start;
+      }
+      .bubble {
+        padding: 12px 14px;
+        border-radius: 16px;
         font-size: 14px;
+        line-height: 1.4;
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
         white-space: pre-wrap;
       }
-      .user {
-        align-self: flex-end;
-        background: #1d4ed8;
+      .message.user .bubble {
+        background: linear-gradient(135deg, #0ea5a4, #14b8a6);
+        color: #fff;
+        border: none;
+        border-radius: 18px 18px 6px 18px;
       }
-      .assistant {
-        align-self: flex-start;
-        background: #111827;
-        border: 1px solid #1f2937;
+      .message.assistant .bubble {
+        border-radius: 18px 18px 18px 6px;
       }
-      #input-bar {
+      .message.pending .bubble {
+        color: var(--ink-soft);
+        font-style: italic;
+      }
+      .meta {
+        font-size: 11px;
+        color: var(--ink-soft);
+      }
+      .composer {
+        padding: 16px 20px 20px;
+        border-top: 1px solid var(--border);
+        background: var(--surface);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .input-shell {
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
         padding: 10px 12px;
-        border-top: 1px solid #1f2937;
+        background: var(--surface-muted);
+      }
+      #prompt {
+        width: 100%;
+        border: none;
+        outline: none;
+        resize: none;
+        background: transparent;
+        font-family: inherit;
+        font-size: 14px;
+        color: var(--ink);
+        min-height: 48px;
+      }
+      .composer-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        justify-content: space-between;
+      }
+      .composer-hint {
+        font-size: 11px;
+        color: var(--ink-soft);
+      }
+      .composer-controls {
         display: flex;
         gap: 8px;
         align-items: center;
-        background: #020617;
       }
-      #prompt {
-        flex: 1;
-        padding: 8px 10px;
-        border-radius: 8px;
-        border: 1px solid #374151;
-        background: #020617;
-        color: #e5e7eb;
+      .panel-header {
+        padding: 18px 20px 10px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
       }
-      #prompt:focus {
-        outline: none;
-        border-color: #3b82f6;
+      .panel-header h2 {
+        margin: 0;
+        font-size: 16px;
+        font-family: "Space Grotesk", sans-serif;
       }
-      button {
-        border-radius: 999px;
-        border: 1px solid #374151;
-        background: #111827;
-        color: #e5e7eb;
-        padding: 6px 12px;
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+        padding: 12px 20px;
+      }
+      .metric {
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+      }
+      .metric span {
+        display: block;
+      }
+      .metric-label {
+        font-size: 11px;
+        color: var(--ink-soft);
+      }
+      .metric-value {
+        font-size: 16px;
+        font-weight: 700;
+        margin-top: 4px;
+      }
+      .panel-body {
+        padding: 0 20px 20px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-height: 0;
+      }
+      .section {
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        padding: 12px;
+        background: var(--surface-muted);
+      }
+      .section h3 {
+        margin: 0 0 8px;
         font-size: 13px;
-        cursor: pointer;
+        font-family: "Space Grotesk", sans-serif;
       }
-      button:hover {
-        background: #1f2937;
-      }
-      #details {
-        border-top: 1px solid #1f2937;
-        padding: 8px 16px 12px;
-        background: #020617;
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
         font-size: 12px;
+        color: var(--ink);
       }
-      #details h2 {
-        font-size: 13px;
-        margin: 0 0 6px;
+      .list-item {
+        display: flex;
+        gap: 6px;
+        align-items: baseline;
       }
-      #details table {
-        width: 100%;
-        border-collapse: collapse;
-        margin-bottom: 8px;
-        font-size: 12px;
+      .list-item span {
+        color: var(--ink-soft);
       }
-      #details th,
-      #details td {
-        border: 1px solid #1f2937;
-        padding: 4px 6px;
+      .chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
       }
-      #details pre {
-        background: #020617;
-        border: 1px solid #1f2937;
-        border-radius: 6px;
-        padding: 6px 8px;
+      .chip.light {
+        background: var(--accent-soft);
+        border-color: transparent;
+        color: var(--accent-strong);
+      }
+      .table-wrap {
         overflow-x: auto;
       }
-      #disclaimer {
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--border);
+        vertical-align: top;
+      }
+      th {
+        font-weight: 600;
+        color: var(--ink-soft);
+      }
+      .code-block {
+        background: #0f172a;
+        color: #e2e8f0;
+        border-radius: 14px;
+        padding: 12px;
         font-size: 11px;
-        color: #9ca3af;
-        padding: 4px 16px 8px;
-        background: #020617;
-        border-top: 1px solid #111827;
+        overflow-x: auto;
+      }
+      .report-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--accent-strong);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .report-link.hidden {
+        display: none;
+      }
+      .disclaimer {
+        font-size: 11px;
+        color: var(--ink-soft);
+        padding: 12px 28px 18px;
+      }
+      @media (max-width: 1024px) {
+        .app-body {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 720px) {
+        .app-header {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 12px;
+        }
+        .header-actions {
+          width: 100%;
+          justify-content: space-between;
+        }
+        .metrics {
+          grid-template-columns: 1fr;
+        }
+        .message {
+          max-width: 92%;
+        }
       }
     </style>
   </head>
   <body>
-    <header>
-      <div>
-        <h1>AI-ассистент умного дома</h1>
-        <span>Отвечает на основе предзагруженной базы знаний</span>
-      </div>
-    </header>
-    <main id="chat"></main>
-    <div id="details">
-      <h2>Структурированный ответ</h2>
-      <div id="details-table"></div>
-      <pre id="details-json">// здесь будет JSON-структура ответа</pre>
-      <p id="report-link-wrap" style="display: none; margin-top: 8px;">
-        <a id="report-link" href="#" target="_blank" rel="noopener">Скачать отчёт</a>
-      </p>
-    </div>
-    <div id="input-bar">
-      <input type="file" id="image-input" accept="image/*" style="display: none" />
-      <input
-        id="prompt"
-        type="text"
-        placeholder="Опишите вашу задачу по умному дому..."
-      />
-      <button id="image-btn" title="Прикрепить изображение (OCR)">🖼</button>
-      <button id="voice-btn" title="Голосовой ввод (локальный STT)">🎙</button>
-      <button id="send-btn">Отправить</button>
-      <button id="tts-btn" title="Озвучить последний ответ">🔊</button>
-    </div>
-    <div id="disclaimer">
-      Ассистент использует фиксированный корпус (каталог устройств и
-      справочные документы). Данные из чата не добавляются в базу знаний.
-    </div>
-    <script src="main.js"></script>
-  </body>
-  </html>
+    <div class="app">
+      <header class="app-header">
+        <div class="brand">
+          <div class="brand-mark">SH</div>
+          <div class="brand-text">
+            <h1>AI-ассистент умного дома</h1>
+            <p>Отвечает на основе фиксированной базы знаний устройств и справки</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <span class="status-pill" id="status-pill">
+            <span class="status-dot"></span>
+            <span id="status-text">Проверка сервиса...</span>
+          </span>
+          <button class="btn ghost" id="reindex-btn" type="button">
+            Обновить индекс
+          </button>
+          <button class="btn ghost" id="clear-btn" type="button">
+            Очистить чат
+          </button>
+        </div>
+      </header>
 
+      <div class="app-body">
+        <section class="panel-card chat-card">
+          <div class="chat-meta">
+            <div class="chat-title">Диалог</div>
+            <div class="chat-hint">История хранится локально в браузере</div>
+          </div>
+          <div id="chat" class="chat-feed">
+          </div>
+          <div class="composer">
+            <div class="input-shell">
+              <textarea
+                id="prompt"
+                placeholder="Опишите задачу по умному дому..."
+                rows="2"
+              ></textarea>
+            </div>
+            <div class="composer-actions">
+              <div class="composer-hint">Enter — отправить, Shift+Enter — перенос строки</div>
+              <div class="composer-controls">
+                <button class="btn icon" id="voice-btn" title="Голосовой ввод">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+                    <path d="M5 10v2a7 7 0 0 0 14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="22"></line>
+                  </svg>
+                </button>
+                <button class="btn primary" id="send-btn">
+                  Отправить
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <div class="panel-header">
+            <h2>Структурированный ответ</h2>
+            <button class="btn" id="copy-json-btn">Скопировать JSON</button>
+          </div>
+          <div class="metrics" id="summary-metrics">
+            <div class="metric">
+              <span class="metric-label">Рекомендовано устройств</span>
+              <span class="metric-value" id="metric-devices">0</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Строк в таблице</span>
+              <span class="metric-value" id="metric-rows">0</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Оценка бюджета</span>
+              <span class="metric-value" id="metric-budget">—</span>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="section">
+              <h3>Рекомендованные устройства</h3>
+              <div class="chip-row" id="selected-devices"></div>
+            </div>
+            <div class="section">
+              <h3>Предпосылки и допущения</h3>
+              <div class="list" id="assumptions"></div>
+            </div>
+            <div class="section">
+              <h3>Совместимость</h3>
+              <div class="list" id="compatibility"></div>
+            </div>
+            <div class="section">
+              <h3>Источники</h3>
+              <div class="list" id="sources"></div>
+            </div>
+            <div class="section">
+              <h3>Таблица рекомендаций</h3>
+              <div class="table-wrap" id="details-table"></div>
+            </div>
+            <div class="section">
+              <h3>JSON</h3>
+              <pre class="code-block" id="details-json">{}</pre>
+              <a class="report-link hidden" id="report-link" href="#" target="_blank" rel="noopener">
+                Скачать отчет
+              </a>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="disclaimer">
+        Ассистент использует фиксированный корпус (каталог устройств и справочные документы). Данные из чата не добавляются в базу знаний.
+      </div>
+    </div>
+    <script src="main.js?v=2"></script>
+  </body>
+</html>

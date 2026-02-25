@@ -6,7 +6,7 @@ from typing import Sequence
 
 from openrouter_client import openrouter_client
 from rag import rag_search
-from query_normalizer import extract_filters_from_query
+from query_normalizer import extract_filters_from_query, normalize_filters
 from config import get_settings
 from schemas import (
     AssistantJsonPayload,
@@ -65,7 +65,7 @@ def _parse_planner_output(text: str) -> tuple[dict | None, bool, bool, str | Non
                     return False
                 f = obj.get("filters")
                 if f and isinstance(f, dict):
-                    filters = {k: v for k, v in f.items() if v is not None and k in ("protocol", "category", "ecosystem")}
+                    filters = normalize_filters(f) or None
                 need_report = bool(obj.get("need_report", False))
                 need_web_search = bool(obj.get("need_web_search", False))
                 rt = obj.get("request_type")
@@ -117,7 +117,7 @@ def _summary_from_kb_chunks(kb_texts: list[str], max_chars: int = 700) -> str:
             total = max_chars
             break
     if not parts:
-        return "По вашему запросу в базе знаний не найдено подходящих фрагментов. Попробуйте переформулировать или уточнить вопрос."
+        return "По вашему запросу не найдено подходящих фрагментов. Попробуйте переформулировать или уточнить вопрос."
     return " ".join(parts).strip()
 
 
@@ -146,33 +146,6 @@ def _build_context_for_synthesis(contexts: Sequence) -> str:
     return "\n\n".join(parts) if parts else ""
 
 
-async def _synthesize_informational_summary(user_message: str, context_text: str) -> str:
-    """
-    Генерирует краткий ответ на информационный вопрос по контексту из RAG через LLM.
-    При ошибке или пустом ответе возвращает пустую строку (вызывающий сделает fallback).
-    """
-    if not context_text.strip():
-        return ""
-    system = ChatMessage(
-        role="system",
-        content=(
-            "Ты помощник по умному дому и протоколам (Zigbee, Z-Wave, Matter). "
-            "Ответь кратко и по делу на русском языке на вопрос пользователя, опираясь ТОЛЬКО на приведённый контекст. "
-            "2–4 предложения. Не придумывай факты, которых нет в контексте. "
-            "Если в контексте нет ответа на вопрос — напиши об этом одним предложением."
-        ),
-    )
-    user_content = f"Контекст из базы:\n\n{context_text[:3500]}\n\nВопрос пользователя: {user_message}"
-    messages: Sequence[ChatMessage] = [system, ChatMessage(role="user", content=user_content)]
-    try:
-        reply = await openrouter_client.chat(messages)
-        if reply and reply.strip():
-            return reply.strip()
-    except Exception as e:
-        logger.warning("AgentB: synthesize_informational_summary failed: %s", e)
-    return ""
-
-
 REQUEST_TYPE_PATTERNS = {
     "comparison": ("сравни", "сравнение", "разница между", "отличия", "compare", "difference between"),
     "compatibility": ("совместим", "совместимы", "хаб", "какие датчики", "какие устройства", "подойдёт к", "работает с"),
@@ -196,6 +169,130 @@ def _detect_request_type(message: str) -> str:
     return "kit_selection"
 
 
+def _history_or_empty(request: ChatRequest) -> list[ChatMessage]:
+    # Используем полную историю, если она есть.
+    return request.history if request.history else []
+
+
+def _recent_user_messages(history: Sequence[ChatMessage], max_messages: int = 2) -> list[str]:
+    """Возвращает последние сообщения пользователя (без ассистента)."""
+    if not history:
+        return []
+    user_msgs = [m.content.strip() for m in history if m.role == "user" and m.content and m.content.strip()]
+    return user_msgs[-max_messages:]
+
+
+def _build_rag_query(request: ChatRequest) -> str:
+    """
+    Сбор запроса для RAG с учётом контекста.
+    Если текущее сообщение короткое или выглядит как уточнение, дополняем его последним сообщением пользователя.
+    """
+    base = (request.message or "").strip()
+    if not base:
+        return ""
+    recent = _recent_user_messages(request.history, max_messages=1)
+    if not recent:
+        return base
+    lower = base.lower()
+    short = len(base.split()) <= 4
+    follow_up = lower.startswith(
+        ("а", "и", "ещё", "еще", "по", "про", "насчет", "насчёт", "как", "какие", "какая", "какой")
+    )
+    if short or follow_up:
+        return f"{recent[-1]}\n{base}"
+    return base
+
+
+def _select_contexts_for_request(contexts: Sequence[RetrievedContext], request_type: str) -> list[RetrievedContext]:
+    """Фильтрует и упорядочивает контекст по типу запроса."""
+    devices = [c for c in contexts if c.kind == "device"]
+    kb = [c for c in contexts if c.kind == "kb"]
+    if request_type in ("informational", "comparison"):
+        if kb:
+            return kb[:10]
+        return contexts[:10]
+    # compatibility / kit_selection
+    combined: list[RetrievedContext] = []
+    combined.extend(devices[:8])
+    combined.extend(kb[:4])
+    return combined[:10] if combined else list(contexts[:10])
+
+
+def _consultant_system_prompt(request_type: str) -> str:
+    base = (
+        "Ты веб-консультант по умному дому и автоматизации. "
+        "Отвечай по-русски, кратко и по делу. "
+        "Используй факты ТОЛЬКО из предоставленных материалов ниже. "
+        "Если данных недостаточно — честно скажи и задай 1–3 уточняющих вопроса. "
+        "Допускаются общие рекомендации без конкретных характеристик/цифр. "
+        "Не упоминай внутренние инструменты или источники и не используй слова «контекст», «база знаний», «веб-справка». "
+        "Не придумывай характеристики."
+    )
+    if request_type == "kit_selection":
+        return base + " Сфокусируйся на подборе комплекта и шагах для уточнения требований."
+    if request_type == "compatibility":
+        return base + " Сфокусируйся на совместимости с хабом/экосистемой и ограничениях."
+    if request_type == "comparison":
+        return base + " Сфокусируйся на кратком сравнении и практических выводах."
+    return base + " Дай краткую справку и предложи, что уточнить."
+
+
+async def _synthesize_consultant_summary(
+    user_message: str,
+    request_type: str,
+    context_text: str,
+    rows: Sequence[TableRow],
+    web_snippet: str,
+) -> str:
+    """
+    Генерирует консультативное резюме по контексту (RAG + веб-справка).
+    При ошибке или пустом ответе возвращает пустую строку (вызывающий сделает fallback).
+    """
+    if not (context_text.strip() or rows or web_snippet):
+        return ""
+    devices_block = ""
+    if rows:
+        lines = []
+        for row in rows[:6]:
+            constraints = f" Ограничения: {row.constraints}." if row.constraints else ""
+            lines.append(f"- {row.device} — {row.role}. {row.reason}.{constraints}")
+        devices_block = "\n".join(lines)
+
+    parts = []
+    if context_text.strip():
+        parts.append(f"Материалы:\n{context_text[:3500]}")
+    if devices_block:
+        parts.append(f"Подобранные устройства:\n{devices_block}")
+    if web_snippet:
+        parts.append(f"Дополнительные данные:\n{web_snippet[:500]}")
+    parts.append(f"Запрос пользователя: {user_message}")
+
+    system = ChatMessage(role="system", content=_consultant_system_prompt(request_type))
+    messages: Sequence[ChatMessage] = [system, ChatMessage(role="user", content="\n\n".join(parts))]
+    try:
+        reply = await openrouter_client.chat(messages)
+        if reply and reply.strip():
+            return reply.strip()
+    except Exception as e:
+        logger.warning("AgentB: synthesize summary failed: %s", e)
+    return ""
+
+def _should_force_pipeline(message: str) -> bool:
+    """
+    Жёсткие триггеры пайплайна, чтобы не промахнуться мимо подбора/отчёта.
+    """
+    if not message:
+        return False
+    lower = message.strip().lower()
+    if _user_wants_report(lower):
+        return True
+    triggers = (
+        "подбери", "подобери", "собери комплект", "комплект", "набор",
+        "подбор", "рекомендации", "совместим", "сравни", "сравнение",
+    )
+    return any(t in lower for t in triggers)
+
+
 async def agent_planner(request: ChatRequest) -> dict:
     """
     Agent A — Compatibility Planner.
@@ -217,27 +314,44 @@ async def agent_planner(request: ChatRequest) -> dict:
             "need_report=true только если пользователь просит сохранить/выгрузить/сформировать отчёт. need_web_search=true только при необходимости справки из интернета."
         ),
     )
-    history = request.history[-10:] if request.history else []
+    history = _history_or_empty(request)
     messages: Sequence[ChatMessage] = [system, *history, ChatMessage(role="user", content=request.message)]
     logger.info("AgentA: start planning")
-    plan_text = await openrouter_client.chat(messages)
-    filters, need_report, need_web_search, planner_request_type = _parse_planner_output(plan_text)
-    # Тип запроса: из ответа LLM, при невалидном/пустом — по ключевым словам
-    request_type = (
-        planner_request_type
-        if planner_request_type
-        else _detect_request_type(request.message)
-    )
-    query_filters = extract_filters_from_query(request.message)
-    merged_filters = {**query_filters, **(filters or {})} if (query_filters or filters) else None
+    try:
+        plan_text = await openrouter_client.chat(messages)
+        filters, need_report, need_web_search, planner_request_type = _parse_planner_output(plan_text)
+        # Тип запроса: из ответа LLM, при невалидном/пустом — по ключевым словам
+        request_type = (
+            planner_request_type
+            if planner_request_type
+            else _detect_request_type(request.message)
+        )
+    except Exception as e:
+        logger.warning("AgentA: planner failed, fallback to keywords: %s", e)
+        filters, need_report, need_web_search, planner_request_type = None, False, False, None
+        request_type = _detect_request_type(request.message)
+    rag_query = _build_rag_query(request)
+    if not planner_request_type:
+        request_type = _detect_request_type(rag_query or request.message)
+    query_filters = extract_filters_from_query(rag_query)
+    merged_filters = normalize_filters({**query_filters, **(filters or {})}) if (query_filters or filters) else None
     if merged_filters:
         logger.info("AgentA: merged RAG filters %s", merged_filters)
-    contexts = rag_search(request.message, filters=merged_filters, limit=10)
+    try:
+        contexts = rag_search(rag_query or request.message, filters=merged_filters, limit=10)
+    except Exception as e:
+        logger.warning("AgentA: rag_search failed: %s", e)
+        contexts = []
+    contexts = _select_contexts_for_request(contexts, request_type)
     logger.info("AgentA: got %d contexts from RAG", len(contexts))
     logger.info("AgentA: request_type=%s (from planner=%s)", request_type, "yes" if planner_request_type else "keywords")
     web_snippet = ""
+    if not need_web_search and request_type in ("informational", "comparison"):
+        has_kb = any(ctx.kind == "kb" for ctx in contexts)
+        if not has_kb:
+            need_web_search = True
     if need_web_search:
-        web_snippet = web_search(request.message)
+        web_snippet = web_search(rag_query or request.message)
         if web_snippet:
             logger.info("AgentA: web_search returned %d chars", len(web_snippet))
     return {"contexts": contexts, "message": request.message, "need_report": need_report, "request_type": request_type, "web_snippet": web_snippet}
@@ -256,9 +370,12 @@ async def agent_analyst(plan_result: dict) -> ChatResponse:
     rows: list[TableRow] = []
     selected: list[SelectedDevice] = []
     sources = []
+    has_kb = any(ctx.kind == "kb" for ctx in contexts)
 
     for ctx in contexts[:5]:
         if ctx.kind == "device" and ctx.device:
+            if request_type == "informational" and has_kb:
+                continue
             rows.append(
                 TableRow(
                     device=f"{ctx.device.vendor} {ctx.device.model}",
@@ -300,27 +417,37 @@ async def agent_analyst(plan_result: dict) -> ChatResponse:
 
     # Формируем summary в зависимости от типа запроса и наличия контента
     kb_texts = [ctx.kb_chunk.text for ctx in contexts[:5] if ctx.kind == "kb" and ctx.kb_chunk and ctx.kb_chunk.text]
-    if request_type == "informational":
-        context_text = _build_context_for_synthesis(contexts)
-        summary = await _synthesize_informational_summary(user_message, context_text)
-        if not summary and kb_texts:
-            summary = _summary_from_kb_chunks(kb_texts, max_chars=700)
-        if not summary:
-            summary = (
-                "По вашему запросу в базе найдена информация об устройствах и документации. "
-                "См. таблицу и источники ниже."
-            )
-    else:
-        summary = (
-            "Сформирован предварительный комплект устройств по вашему запросу на основе предзагруженного корпуса. "
-            "Проверьте таблицу рекомендаций и JSON-структуру, при необходимости можно уточнить требования."
-        )
-        if request_type == "comparison":
-            summary = "Сравнение технологий/вариантов по данным корпуса. См. таблицу и источники ниже."
-        elif request_type == "compatibility":
-            summary = "Варианты совместимых устройств по данным корпуса. Проверьте ограничения в таблице."
-    if web_snippet:
-        summary += " Дополнительно из веб-справки: " + web_snippet[:200] + ("..." if len(web_snippet) > 200 else "") + "."
+    context_text = _build_context_for_synthesis(contexts)
+    summary = await _synthesize_consultant_summary(
+        user_message=user_message,
+        request_type=request_type,
+        context_text=context_text,
+        rows=rows,
+        web_snippet=web_snippet,
+    )
+    if not summary:
+        if request_type == "informational":
+            if kb_texts:
+                summary = _summary_from_kb_chunks(kb_texts, max_chars=700)
+            else:
+                summary = "По вашему запросу нет релевантной справочной информации."
+        else:
+            if rows:
+                summary = (
+                    "Сформирован предварительный комплект устройств по вашему запросу на основе предзагруженного корпуса. "
+                    "Проверьте таблицу рекомендаций и JSON-структуру, при необходимости можно уточнить требования."
+                )
+            else:
+                summary = (
+                    "Не удалось подобрать устройства из корпуса по вашему запросу. "
+                    "Уточните, какие протоколы/экосистемы/типы устройств важны, и мы попробуем снова."
+                )
+            if request_type == "comparison":
+                summary = "Сравнение технологий/вариантов по данным корпуса. См. таблицу и источники ниже."
+            elif request_type == "compatibility":
+                summary = "Варианты совместимых устройств по данным корпуса. Проверьте ограничения в таблице."
+        if web_snippet:
+            summary += " Дополнительно: " + web_snippet[:200] + ("..." if len(web_snippet) > 200 else "") + "."
 
     logger.info(
         "AgentB: prepared response with %d devices, budget=%s",
@@ -328,7 +455,40 @@ async def agent_analyst(plan_result: dict) -> ChatResponse:
         payload.estimated_budget,
     )
 
-    return ChatResponse(summary=summary, table=rows, json=payload, report_path=report_path)
+    return ChatResponse(summary=summary, table=rows, payload=payload, report_path=report_path)
+
+
+async def _router_use_pipeline(request: ChatRequest) -> bool:
+    """
+    Роутер: один вызов LLM решает, нужен ли пайплайн агентов (подбор устройств, отчёт, сравнение, совместимость)
+    или достаточно ответа LLM по контексту (приветствия, простые вопросы).
+    Возвращает True для пайплайна, False для прямого ответа LLM.
+    """
+    system = ChatMessage(
+        role="system",
+        content=(
+            "Ты роутер. По сообщению пользователя ответь ОДНИМ словом:\n"
+            "- pipeline — если нужен подбор устройств/датчиков, формирование отчёта, сравнение технологий или проверка совместимости с хабом/экосистемой.\n"
+            "- direct — если это приветствие, общий вопрос, уточнение формулировки или ответ можно дать без подбора устройств и отчёта.\n"
+            "Ответь только: pipeline или direct."
+        ),
+    )
+    if _should_force_pipeline(request.message):
+        logger.info("Router: forced pipeline by keyword")
+        return True
+    user_msg = ChatMessage(role="user", content=request.message.strip() or "Привет")
+    history = _history_or_empty(request)
+    messages: Sequence[ChatMessage] = [system, *history, user_msg]
+    try:
+        reply = await openrouter_client.chat(messages)
+        decision = (reply or "").strip().lower()
+        if "pipeline" in decision:
+            logger.info("Router: LLM chose pipeline")
+            return True
+    except Exception as e:
+        logger.warning("Router: LLM call failed, using direct: %s", e)
+    logger.info("Router: LLM chose direct")
+    return False
 
 
 async def handle_chat_direct_llm(request: ChatRequest) -> ChatResponse:
@@ -336,22 +496,26 @@ async def handle_chat_direct_llm(request: ChatRequest) -> ChatResponse:
     Режим без агентов: RAG (контекст) + один вызов LLM.
     Ответ возвращается в summary; table и json пустые.
     """
-    merged_filters = extract_filters_from_query(request.message) or None
+    rag_query = _build_rag_query(request)
+    merged_filters = extract_filters_from_query(rag_query) or None
     if merged_filters:
-        merged_filters = {k: v for k, v in merged_filters.items() if k in ("protocol", "category", "ecosystem")} or None
-    contexts = rag_search(request.message, filters=merged_filters, limit=10)
+        merged_filters = normalize_filters(merged_filters) or None
+    contexts = rag_search(rag_query or request.message, filters=merged_filters, limit=10)
     context_text = _build_context_for_synthesis(contexts)
+    request_type = _detect_request_type(rag_query or request.message)
+    web_snippet = ""
+    if not context_text.strip() and request_type in ("informational", "comparison"):
+        web_snippet = web_search(rag_query or request.message)
 
-    system = ChatMessage(
-        role="system",
-        content=(
-            "Ты помощник по умному дому и протоколам (Zigbee, Z-Wave, Matter). "
-            "Ответь на вопрос пользователя на русском языке, опираясь на приведённый контекст. "
-            "Если в контексте нет ответа — скажи об этом кратко. Не придумывай факты."
-        ),
-    )
-    user_content = f"Контекст из базы:\n\n{context_text}\n\nВопрос пользователя: {request.message}" if context_text.strip() else request.message
-    history = request.history[-10:] if request.history else []
+    system = ChatMessage(role="system", content=_consultant_system_prompt(request_type))
+    parts = []
+    if context_text.strip():
+        parts.append(f"Материалы:\n{context_text}")
+    if web_snippet:
+        parts.append(f"Дополнительные данные:\n{web_snippet[:500]}")
+    parts.append(f"Запрос пользователя: {request.message}")
+    user_content = "\n\n".join(parts)
+    history = _history_or_empty(request)
     messages: Sequence[ChatMessage] = [system, *history, ChatMessage(role="user", content=user_content)]
 
     try:
@@ -364,24 +528,36 @@ async def handle_chat_direct_llm(request: ChatRequest) -> ChatResponse:
     return ChatResponse(
         summary=summary,
         table=[],
-        json=AssistantJsonPayload(),
+        payload=AssistantJsonPayload(),
         report_path=None,
     )
 
 
 async def handle_chat(request: ChatRequest) -> ChatResponse:
     """
-    Высокоуровневая функция-оркестратор:
-    Router -> Agent A (planner) -> RAG/tools -> Agent B (analyst).
-    При disable_agents=True — только RAG + один вызов LLM (handle_chat_direct_llm).
+    Оркестратор: по умолчанию пользователь взаимодействует с LLM; пайплайн агентов вызывается только при необходимости.
+    - disable_agents=True: всегда только LLM (RAG + ответ), пайплайн отключён.
+    - Иначе: роутер (LLM) решает — direct (ответ LLM) или pipeline (agent_planner -> agent_analyst).
     """
     if get_settings().disable_agents:
-        logger.info("Router: direct LLM mode (agents disabled)")
+        logger.info("Router: direct LLM only (agents disabled)")
         return await handle_chat_direct_llm(request)
 
-    logger.info("Router: handling chat message")
-    plan_result = await agent_planner(request)
-    response = await agent_analyst(plan_result)
-    logger.info("Router: finished processing message")
-    return response
+    try:
+        use_pipeline = await _router_use_pipeline(request)
+    except Exception as e:
+        logger.warning("Router: failed, fallback to direct: %s", e)
+        use_pipeline = False
+    if use_pipeline:
+        logger.info("Router: running agent pipeline")
+        try:
+            plan_result = await agent_planner(request)
+            response = await agent_analyst(plan_result)
+            logger.info("Router: pipeline finished")
+            return response
+        except Exception as e:
+            logger.warning("Router: pipeline failed, fallback to direct: %s", e)
+            return await handle_chat_direct_llm(request)
 
+    logger.info("Router: direct LLM response")
+    return await handle_chat_direct_llm(request)
